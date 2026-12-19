@@ -97,6 +97,9 @@ cp -r .claude/hooks your-repo/.claude/
 node --test ".claude/hooks/*.test.mjs"
 ```
 
+These hooks are guard rails for honest mistakes, not a sandbox: a command written to get around them can. For anything that really
+must not happen without you, also add an `ask` rule in `permissions` (for example `Bash(git push:*)`).
+
 There's no flag Claude can set to skip a block, on purpose. If a blocked command really is needed, a human runs it in their own terminal.
 
 Hooks with matcher `Bash` only see shell commands. Claude can also open files with its own Read tool, so `settings.json` here also has
@@ -134,7 +137,8 @@ their tool lists too, so a pile of unused ones costs tokens every time.
 Short version: plugins are the tools, skills are your instructions for using them.
 
 **A review on every pull request.** Every PR in our repo gets an automatic Claude review on GitHub, and it's a required check: nothing merges to main without it.
-The template's last step fails unless Claude approved the latest commit.
+The template's last step fails unless Claude approved the latest commit. Require a human approval too: Claude's review is a second pair of eyes, not the only gate.
+The template never runs the pull request's own code with your token: it checks out your main branch and Claude reads the diff, and it won't auto-review pull requests from forks.
 Template: [`.github/workflows/claude-review.yml`](.github/workflows/claude-review.yml) (uses
 [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action); quick setup: run `/install-github-app` in Claude Code).
 Then make the check required in your branch protection.
