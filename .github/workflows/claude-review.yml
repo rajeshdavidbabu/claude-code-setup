@@ -1,0 +1,83 @@
+name: Claude Code Review
+
+# A Claude review on every pull request, using anthropics/claude-code-action.
+#
+# Setup:
+#   1. Run /install-github-app in Claude Code (installs the Claude GitHub app and adds a token secret),
+#      or add a CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY secret yourself.
+#   2. Settings > Branches > branch protection for main: require the status check "claude-review".
+#      The last step below fails unless Claude APPROVED the latest commit, so nothing merges without it.
+# Docs: https://code.claude.com/docs/en/github-actions
+# Note: this workflow skips itself on a PR that changes this file (the action only runs workflows that
+# match the default branch), so changes to the review itself need a human review.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created]   # comment "@claude" on a PR to ask for another review
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true   # a new push replaces the review of the old code
+
+jobs:
+  claude-review:
+    if: |
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '@claude') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - name: Which PR and commit
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "number=${NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "head=$(gh pr view "$NUMBER" --repo "$REPO" --json headRefOid -q .headRefOid)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          fetch-depth: 0
+
+      - name: Claude review
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}   # use this instead if you pay per token
+          claude_args: >-
+            --model opus
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Bash(gh pr comment:*)"
+          prompt: |
+            Review pull request #${{ steps.pr.outputs.number }} in ${{ github.repository }}.
+            Read the title and description for intent, and follow the rules in CLAUDE.md.
+            Look for: bugs, security issues, logic errors, missing tests for changed behaviour, performance problems.
+            Leave inline comments only on real problems, each with the fix.
+            Always finish with exactly one verdict:
+            `gh pr review ${{ steps.pr.outputs.number }} --approve -b "LGTM"` if nothing is wrong,
+            otherwise `gh pr review ${{ steps.pr.outputs.number }} --request-changes -b "<summary>"`.
+
+      - name: Require an approval of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.pr.outputs.head }}
+          REPO: ${{ github.repository }}
+        run: |
+          state=$(gh pr view "$NUMBER" --repo "$REPO" --json reviews | jq -r --arg head "$HEAD" \
+            '[.reviews[] | select(.commit.oid == $head and (.author.login | test("^claude(\\[bot\\])?$"; "i")))] | last | .state // "NONE"')
+          echo "Claude's verdict on ${HEAD}: ${state}"
+          if [ "$state" != "APPROVED" ]; then
+            echo "::error::No approval from Claude on this commit (verdict: ${state}). Fix the comments and push, or comment @claude to review again."
+            exit 1
+          fi
